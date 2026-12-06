@@ -2,24 +2,23 @@
   lib,
   stdenv,
   buildNpmPackage,
+  importNpmLock,
+  callPackage,
   nodejs_22,
   python3,
   makeWrapper,
   autoPatchelfHook,
   # node-pty needs libuv headers on Linux
   libuv,
-  # Exposed so downstream flakes that follow a different nixpkgs revision
-  # (where `fetchNpmDeps` may produce a different hash for the same lockfile)
-  # can override via `.override { npmDepsHash = "sha256-..."; }` without
-  # `overrideAttrs` gymnastics — `npmDepsHash` is destructured from
-  # `buildNpmPackage`'s args, so `overrideAttrs` cannot reach it.
-  #
-  # The default is read from a sidecar file so the CI auto-updater can replace
-  # the hash with a single file write instead of a sed against this source.
-  npmDepsHash ? lib.fileContents ./npm-deps.hash,
+  npmDeps ? callPackage ./npm-deps.nix { },
+  # COMPAT(npmDepsHash): removed after v0.19.2, drop after 2027-06-06.
+  # Downstream flakes used to override this; keep it accepted so they still evaluate.
+  npmDepsHash ? null,
 }:
 
-buildNpmPackage rec {
+lib.warnIf (npmDepsHash != null)
+  "paseo: npmDepsHash is no longer used because dependencies are fetched per tarball from package-lock.json."
+  (buildNpmPackage rec {
   pname = "paseo";
   version = (builtins.fromJSON (builtins.readFile ../package.json)).version;
 
@@ -63,9 +62,8 @@ buildNpmPackage rec {
 
   nodejs = nodejs_22;
 
-  # Default hash lives in nix/npm-deps.hash (see arg default above).
-  # CI auto-updates that file when package-lock.json changes (see .github/workflows/).
-  inherit npmDepsHash;
+  inherit npmDeps;
+  npmConfigHook = importNpmLock.npmConfigHook;
 
   # Prevent onnxruntime-node's install script from running during automatic
   # npm rebuild (it tries to download from api.nuget.org, which fails in the sandbox).
@@ -90,10 +88,11 @@ buildNpmPackage rec {
   buildPhase = ''
     runHook preBuild
 
-    # npm ci runs with --ignore-scripts, so the root postinstall that applies
-    # patches/ never runs. The web bundle imports modules those patches add
-    # (lucide-react-native/context). The script spawns patch-package by name,
-    # which only resolves with node_modules/.bin on PATH (npm run sets it).
+    # importNpmLock.npmConfigHook runs `npm install --ignore-scripts` offline,
+    # so the root postinstall that applies patches/ never runs. The web bundle
+    # imports modules those patches add (lucide-react-native/context). The
+    # script spawns patch-package by name, which only resolves with
+    # node_modules/.bin on PATH (npm run sets it).
     PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
 
     # Rebuild only node-pty (native addon for terminal emulation). The sherpa
@@ -158,4 +157,4 @@ buildNpmPackage rec {
     mainProgram = "paseo";
     platforms = lib.platforms.linux ++ lib.platforms.darwin;
   };
-}
+})

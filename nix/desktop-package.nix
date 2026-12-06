@@ -2,6 +2,7 @@
   lib,
   stdenv,
   buildNpmPackage,
+  importNpmLock,
   nodejs_22,
   python3,
   makeWrapper,
@@ -11,10 +12,9 @@
   electron,
   libuv,
   buildVersion,
-  # Reuse the daemon's prebuilt npm-deps FOD. Same lockfile, same content —
-  # without this, the desktop drv produces a separately-named store path
-  # (`paseo-desktop-<v>-npm-deps`) and refetches the entire registry. Override
-  # the upstream hash via `paseo.override { npmDepsHash = "..."; }`.
+  # Reuse the daemon's prebuilt npmDeps derivation. Same lockfile, same content —
+  # without this, the desktop drv builds its own npm-deps derivation and
+  # rewrites the lockfile a second time.
   paseo,
 }:
 buildNpmPackage {
@@ -61,6 +61,7 @@ buildNpmPackage {
 
   nodejs = nodejs_22;
   inherit (paseo) npmDeps;
+  npmConfigHook = importNpmLock.npmConfigHook;
 
   # Prevent onnxruntime-node's install script from running during automatic
   # npm rebuild. We manually rebuild only node-pty in buildPhase.
@@ -99,10 +100,11 @@ buildNpmPackage {
   buildPhase = ''
     runHook preBuild
 
-    # npm ci runs with --ignore-scripts, so the root postinstall that applies
-    # patches/ never runs. The web bundle imports modules those patches add
-    # (lucide-react-native/context). The script spawns patch-package by name,
-    # which only resolves with node_modules/.bin on PATH (npm run sets it).
+    # importNpmLock.npmConfigHook runs `npm install --ignore-scripts` offline,
+    # so the root postinstall that applies patches/ never runs. The web bundle
+    # imports modules those patches add (lucide-react-native/context). The
+    # script spawns patch-package by name, which only resolves with
+    # node_modules/.bin on PATH (npm run sets it).
     PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
 
     # Native deps (terminal emulation; libuv-linked on Linux)

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relative as relativePath } from "node:path";
@@ -431,9 +439,13 @@ test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", 
   assert.match(nixTrigger, /pull_request:\s*\n\s+paths:/);
   for (const expectedPath of [
     "nix/**",
+    "package.json",
+    "package-lock.json",
+    "patches/**",
     "packages/server/**",
     "packages/cli/**",
     "packages/desktop/**",
+    "scripts/postinstall-patches.mjs",
     "scripts/trace-daemon.mjs",
     "scripts/is-main-module.mjs",
     ".github/workflows/nix.yml",
@@ -1264,4 +1276,69 @@ test("npm release offers a main-only canary with trusted publishing", () => {
   const actions = [...workflow.matchAll(/uses:\s*([^\s#]+)/g)];
   assert.ok(actions.length > 0);
   for (const [, action] of actions) assert.match(action, /@[a-f0-9]{40}$/);
+});
+
+test("Nix packaging has no hash derived from the lockfile", () => {
+  for (const removed of [
+    "nix/npm-deps.hash",
+    "scripts/update-nix.sh",
+    ".github/workflows/nix-update-hash.yml",
+  ]) {
+    assert.equal(existsSync(new URL(removed, repoRoot)), false, `${removed} must not exist`);
+  }
+
+  for (const nixFile of filesUnder("nix", (path) => path.endsWith(".nix"))) {
+    const source = readFileSync(new URL(nixFile, repoRoot), "utf8");
+    assert.doesNotMatch(source, /\b(?:fetchNpmDeps|prefetch-npm-deps)\b/, nixFile);
+    assert.doesNotMatch(source, /\bnpmDepsHash\s*=/, nixFile);
+  }
+
+  for (const nixPackage of ["nix/package.nix", "nix/desktop-package.nix"]) {
+    const source = readFileSync(new URL(nixPackage, repoRoot), "utf8");
+    assert.match(
+      source,
+      /^\s*npmConfigHook\s*=\s*importNpmLock\.npmConfigHook;/m,
+      `${nixPackage} must set npmConfigHook = importNpmLock.npmConfigHook`,
+    );
+  }
+});
+
+test("no Nix workflow can write to the repository", () => {
+  const nixWorkflows = [];
+  for (const path of filesUnder(".github/workflows", (candidate) => /\.ya?ml$/.test(candidate))) {
+    const source = readFileSync(new URL(path, repoRoot), "utf8");
+    if (!/\bnix build\b/.test(source)) continue;
+    nixWorkflows.push(path);
+
+    const topLevel = source.split(/\njobs:\r?\n/, 1)[0];
+    const permBlock = topLevel.match(/^permissions:\s*\n((?:[ \t]+[^\n]+\n?)*)/m);
+    assert.ok(permBlock, `${path} must declare top-level permissions`);
+    const permLines = permBlock[1]
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    assert.deepEqual(permLines, ["contents: read"], `${path} must have contents: read only`);
+    assert.doesNotMatch(source, /^[ \t]+permissions:/m, `${path} must not override permissions`);
+    assert.doesNotMatch(source, /actions\/create-github-app-token/, path);
+    assert.doesNotMatch(source, /\bgit\s+push\b/, path);
+  }
+  assert.ok(nixWorkflows.length > 0, "expected at least one Nix build workflow");
+});
+
+test("every installable lockfile entry can be fetched by Nix", () => {
+  const lockfile = JSON.parse(readFileSync(new URL("package-lock.json", repoRoot), "utf8"));
+  const incomplete = [];
+  for (const [key, entry] of Object.entries(lockfile.packages ?? {})) {
+    if (!key.includes("node_modules/") || entry.link || entry.inBundle) continue;
+    const hasHttpUrl = typeof entry.resolved === "string" && /^https?:\/\//.test(entry.resolved);
+    const hasIntegrity = typeof entry.integrity === "string" && entry.integrity.length > 0;
+    if (!hasHttpUrl || !hasIntegrity) {
+      incomplete.push(key);
+    }
+  }
+  assert.equal(
+    incomplete.length,
+    0,
+    `package-lock.json entries cannot be fetched by Nix (${incomplete.join(", ")}). Run: node scripts/fix-lockfile.mjs`,
+  );
 });
