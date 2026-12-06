@@ -48,7 +48,7 @@ jobs:
           nix_path: nixpkgs=channel:nixos-unstable
 
       - name: Fetch npm dependencies
-        run: nix build .#default.npmDeps --no-link --max-jobs 32
+        run: nix build .#default.npmDeps --no-link --max-jobs 64
 
       - name: Build Nix package
         run: nix build .#default -o result
@@ -136,7 +136,7 @@ jobs:
           nix_path: nixpkgs=channel:nixos-unstable
 
       - name: Fetch npm dependencies
-        run: nix build .#desktop.npmDeps --no-link --max-jobs 32
+        run: nix build .#desktop.npmDeps --no-link --max-jobs 64
 
       - name: Build Nix desktop package
         run: nix build .#desktop -o result-desktop
